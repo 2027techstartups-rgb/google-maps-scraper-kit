@@ -1,0 +1,8 @@
+﻿Project_Name: sikkabook_global
+Country: GLOBAL
+Cities: GLOBAL
+Categories: RUNTIME_OVERRIDE
+Sources: Google Maps
+Fields: Business_Name, Phone_WhatsApp, Email, Website, Social_Link
+Max_Results: 40
+Output_File: output/sikkabook_global_leads.xlsx

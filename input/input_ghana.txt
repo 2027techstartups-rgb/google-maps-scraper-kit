@@ -1,0 +1,8 @@
+﻿Project_Name: sikkabook_ghana
+Country: Ghana
+Cities: Accra, Kumasi, Tamale, Sekondi-Takoradi, Ashaiman, Sunyani, Cape Coast, Obuasi, Teshie, Tema
+Categories: Provision Stores, Pharmacy Stores, General Stores, Boutiques, Hardware Shops, Supermarkets, Small Businesses
+Sources: Google Maps, Go Africa Online, BusinessGhana
+Fields: Business_Name, Phone_WhatsApp, Email, Website, Social_Link
+Max_Results: 40
+Output_File: output/sikkabook_ghana_leads.xlsx
