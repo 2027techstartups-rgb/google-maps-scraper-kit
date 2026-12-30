@@ -50,9 +50,9 @@ class Phones(unittest.TestCase):
 class Planning(unittest.TestCase):
     def test_ghana(self):
         p = plan("--input", GHANA)
-        self.assertEqual(len(p.queries), 10)
-        self.assertEqual(p.queries[0].text, "Small Businesses in Accra Ghana")
-        self.assertEqual(p.output, w.default_output("sikkabook_ghana"))
+        self.assertEqual(len(p.queries), 60)
+        self.assertEqual(p.queries[0].text, "Provision Stores in Accra Ghana")
+        self.assertEqual(p.output, os.path.normpath(os.path.join(w.ROOT, "output", "sikkabook_ghana_shops_leads.xlsx")))
         self.assertEqual(p.skipped_sources, ["Go Africa Online", "BusinessGhana"])
         self.assertTrue(p.require_email and p.require_phone)
         self.assertTrue(all(q.coords for q in p.queries))
@@ -109,18 +109,32 @@ class Leads(unittest.TestCase):
         self.assertEqual(book.rows[0]["Source"], "Google Maps; BusinessGhana; Go Africa Online")
         self.assertIsNone(book.rows[1]["Phone_WhatsApp"])
 
+    def test_spread_keeps_later_cities(self):
+        rows = ([lead(City="Accra", Business_Name=f"A{i}", Phone_WhatsApp=f"2332412345{i:02d}") for i in range(6)]
+                + [lead(City="Kumasi", Business_Name=f"K{i}", Phone_WhatsApp=f"2332012345{i:02d}") for i in range(6)]
+                + [lead(City="Tamale", Business_Name=f"T{i}", Phone_WhatsApp=f"2332612345{i:02d}") for i in range(6)])
+        first = w.round_robin(rows, 6, ["Accra", "Kumasi", "Tamale"])
+        self.assertEqual([r["City"] for r in first], ["Accra", "Kumasi", "Tamale"] * 2)
+        second = w.spread_keep(rows, first, 12, ["Accra", "Kumasi", "Tamale"])
+        self.assertEqual(len(second), 12)
+        self.assertEqual(len({r["Lead_Key"] for r in second}), 12)
+        self.assertEqual({r["City"] for r in second}, {"Accra", "Kumasi", "Tamale"})
+
 
 class EndToEnd(unittest.TestCase):
     def test_append_runs(self):
         scraper = w.load_scraper()
-        rows = [{"input_id": "Small Businesses in Accra Ghana", "place_id": str(i), "title": f"=Shop & <{i}>",
+        accra = ["Provision Stores in Accra Ghana", "Pharmacy Stores in Accra Ghana",
+                 "General Stores in Accra Ghana", "Boutiques in Accra Ghana",
+                 "Hardware Shops in Accra Ghana", "Supermarkets in Accra Ghana"]
+        rows = [{"input_id": accra[0], "place_id": str(i), "title": f"=Shop & <{i}>",
                  "phone": f"024 000 000{i}", "website": "https://shop.example"} for i in range(5)]
-        rows.append({"input_id": "Small Businesses in Accra Ghana", "place_id": "9", "title": "No Mail",
+        rows.append({"input_id": accra[0], "place_id": "9", "title": "No Mail",
                      "phone": "024 000 0009", "website": "https://shop.example"})
 
         def fake_job(body):
             self.assertEqual((body["country"], body["depth"], body["keywords"]),
-                             ("gh", 2, ["Small Businesses in Accra Ghana"]))
+                             ("gh", 2, accra))
             return "job", [dict(r) for r in rows]
 
         def fake_emails(todo, *a, **k):
@@ -143,7 +157,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(w.main(argv + ["--max-results", "2"]), 0)
             first = read_xlsx(out)
             self.assertEqual(first[0], w.COLUMNS)
-            self.assertEqual(first[1], ["Ghana", "Accra", "Small Businesses", "=Shop & <0>", "233240000000",
+            self.assertEqual(first[1], ["Ghana", "Accra", "Provision Stores", "=Shop & <0>", "233240000000",
                                         "shop@example.com", "https://shop.example",
                                         "https://instagram.com/shop", "Google Maps", "233240000000"])
             self.assertEqual(len(first), 3)

@@ -638,7 +638,65 @@ def qualified_count(rows, plan):
     return sum(1 for lead in rows if qualifies(lead, plan))
 
 
+def plan_cities(plan):
+    cities = []
+    for q in plan.queries:
+        if q.city not in cities:
+            cities.append(q.city)
+    return cities
+
+
+def cover_all_cities(plan):
+    """Multi-city runs search every city before keeping Max_Results."""
+    return len(plan_cities(plan)) > 1
+
+
+def round_robin(rows, limit, cities):
+    """Take leads city by city so one city cannot fill the whole batch."""
+    buckets = {city: [] for city in cities}
+    leftover = []
+    for row in rows:
+        city = row.get("City")
+        if city in buckets:
+            buckets[city].append(row)
+        else:
+            leftover.append(row)
+    picked = []
+    while len(picked) < limit:
+        moved = False
+        for city in cities:
+            if buckets[city] and len(picked) < limit:
+                picked.append(buckets[city].pop(0))
+                moved = True
+        if not moved:
+            break
+    for row in leftover:
+        if len(picked) >= limit:
+            break
+        picked.append(row)
+    return picked
+
+
+def spread_keep(rows, existing, limit, cities):
+    """Keep earlier rows, then fill the rest round-robin across cities."""
+    kept, seen = [], set()
+    for row in existing:
+        key = row.get("Lead_Key")
+        if key and key not in seen:
+            kept.append(row)
+            seen.add(key)
+    fresh = []
+    for row in rows:
+        key = row.get("Lead_Key")
+        if key and key not in seen:
+            fresh.append(row)
+            seen.add(key)
+    return kept + round_robin(fresh, max(0, limit - len(kept)), cities)
+
+
 def run(plan, args):
+    cover = cover_all_cities(plan)
+    cities = plan_cities(plan)
     existing = [lead for lead in load_existing(plan.output) if qualifies(lead, plan)][:plan.max_results]
     book = LeadBook(existing)
     before = len(book.rows)
@@ -647,6 +705,8 @@ def run(plan, args):
     if len(plan.queries) >= 10:
         print(f"Note: {len(plan.queries)} searches. Heavy use can get this IP temporarily rate-limited "
               "by Google; --proxy helps.")
+    if cover:
+        print(f"Note: searching all {len(cities)} cities, then keeping {plan.max_results} leads spread across them.")
     groups = batches(plan.queries)
     target, incomplete, streak, code = plan.output, 0, 0, 0
     if before >= plan.max_results:
@@ -666,8 +726,9 @@ def run(plan, args):
                 enrich(scraper, pairs, book, plan.fields)
             finally:  # keep this batch even if interrupted during enrichment
                 if pairs:
-                    fresh = LeadBook([lead for lead in load_existing(target) if qualifies(lead, plan)][:plan.max_results])
-                    room = max(0, plan.max_results - qualified_count(fresh.rows, plan))
+                    loaded = [lead for lead in load_existing(target) if qualifies(lead, plan)]
+                    fresh = LeadBook(loaded if cover else loaded[:plan.max_results])
+                    room = 10**9 if cover else max(0, plan.max_results - qualified_count(fresh.rows, plan))
                     ready, added_now = [], 0
                     for r, q in pairs:
                         lead = to_lead(r, q, plan.fields)
@@ -690,7 +751,7 @@ def run(plan, args):
                         if saved != target:
                             print(f"{target} is locked (open in Excel?). Saving to {saved} instead.")
                             target, code = saved, 1
-            if qualified_count(book.rows, plan) >= plan.max_results:
+            if not cover and qualified_count(book.rows, plan) >= plan.max_results:
                 print(f"Reached {plan.max_results} leads with email and phone.")
                 break
             if blocked:
@@ -702,8 +763,18 @@ def run(plan, args):
     except KeyboardInterrupt:
         print("\nInterrupted. Finished results are saved.")
         code = 130
+    if cover:
+        book.rows = spread_keep(book.rows, existing, plan.max_results, cities)
+        if book.rows:
+            saved = save(target, book.rows)
+            if saved != target:
+                print(f"{target} is locked (open in Excel?). Saving to {saved} instead.")
+                target, code = saved, 1
+        if qualified_count(book.rows, plan) >= plan.max_results:
+            print(f"Reached {plan.max_results} leads with email and phone.")
     have = qualified_count(book.rows, plan)
-    print(f"\nExisting rows: {before} | added: {book.added} | duplicates skipped: {book.duplicates}"
+    added = max(0, have - before)
+    print(f"\nExisting rows: {before} | added: {added} | duplicates skipped: {book.duplicates}"
           + (f" | no usable key: {book.unkeyed}" if book.unkeyed else "")
           + f" | qualified: {have}/{plan.max_results} | total: {len(book.rows)}")
     if have < plan.max_results:
@@ -736,7 +807,9 @@ def show_plan(plan, args):
         print(f"  {k:<13} {v}")
     for n in plan.notes:
         print(f"  ! {n}")
-    print(f"\nQueries ({len(plan.queries)}; run stops at {plan.max_results} qualified leads)")
+    stop = (f"searches every city, then keeps {plan.max_results} qualified leads spread across them"
+            if cover_all_cities(plan) else f"run stops at {plan.max_results} qualified leads")
+    print(f"\nQueries ({len(plan.queries)}; {stop})")
     for i, q in enumerate(plan.queries, 1):
         print(f"  {i:>3}. [{q.source}] {q.text}")
     if len(plan.queries) > args.max_queries:
