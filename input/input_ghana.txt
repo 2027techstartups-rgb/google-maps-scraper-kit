@@ -1,10 +1,10 @@
-﻿Project_Name: sikkabook_ghana
+﻿Project_Name: sikkabook_ghana_shops
 Country: Ghana
 Cities: All Ghana
-Categories: Small Businesses
+Categories: Provision Stores, Pharmacy Stores, General Stores, Boutiques, Hardware Shops, Supermarkets
 Sources: Google Maps, Go Africa Online, BusinessGhana
 Fields: Business_Name, Phone_WhatsApp, Email, Website, Social_Link
 Require_Email: true
 Require_Phone_WhatsApp: true
 Max_Results: 40
-Output_File: output/sikkabook_ghana_leads.xlsx
+Output_File: output/sikkabook_ghana_shops_leads.xlsx
