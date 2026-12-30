@@ -53,9 +53,10 @@ GLOBAL_PRESET = [("US", "New York City"), ("GB", "London"), ("NG", "Lagos"), ("K
 COUNTRY_PRESET = {"GH": ["Accra", "Kumasi", "Tamale", "Sekondi-Takoradi", "Ashaiman",
                          "Sunyani", "Cape Coast", "Obuasi", "Teshie", "Tema"]}
 CITY_ALIASES = {("GH", "obuasi"): "obuase", ("GH", "teshie"): "teshi old town"}
-WILDCARDS = {"all", "global"}
+WILDCARDS = {"all", "global", "all ghana"}
 RUNTIME = "runtime_override"
 DEFAULT_MAX_RESULTS = 40
+PER_QUERY_CAP = 40
 GOOGLE_CAP = 120
 MAX_RESULTS_LIMIT = 1000
 DEFAULT_MAX_QUERIES = 100
@@ -63,7 +64,8 @@ DEFAULT_MAX_QUERIES = 100
 KEYS = {"project_name": "project", "project": "project", "country": "countries", "countries": "countries",
         "city": "cities", "cities": "cities", "category": "categories", "categories": "categories",
         "source": "sources", "sources": "sources", "fields": "fields", "field": "fields",
-        "max_results": "max_results", "output_file": "output", "output": "output"}
+        "max_results": "max_results", "output_file": "output", "output": "output",
+        "require_email": "require_email", "require_phone_whatsapp": "require_phone"}
 
 
 class ConfigError(Exception):
@@ -96,6 +98,8 @@ class Plan:
     skipped_sources: list
     fields: list
     max_results: int
+    require_email: bool = False
+    require_phone: bool = False
     queries: list = field(default_factory=list)
     notes: list = field(default_factory=list)
 
@@ -140,7 +144,8 @@ def read_config(path):
         name = KEYS.get(re.sub(r"[\s-]+", "_", key.strip().lower()))
         if not sep or not name:
             raise ConfigError(f"{path}:{n}: unknown setting {key.strip()[:40]!r}. Expected 'Key: value' with one of "
-                              "Project_Name, Country, Cities, Categories, Sources, Fields, Max_Results, Output_File.")
+                              "Project_Name, Country, Cities, Categories, Sources, Fields, Max_Results, "
+                              "Output_File, Require_Email, Require_Phone_WhatsApp.")
         if name in cfg:
             raise ConfigError(f"{path}:{n}: {key.strip()} is set twice.")
         cfg[name] = value.strip()
@@ -216,8 +221,20 @@ def build_plan(args, prompt=None):
     if unknown:
         raise ConfigError(f"Unknown Fields: {', '.join(unknown)}. Allowed: {', '.join(COLUMNS)}.")
 
+    def flag(name, key):
+        raw = (cfg.get(name) or "").strip().lower()
+        if raw and raw not in ("true", "false", "yes", "no", "1", "0"):
+            raise ConfigError(f"{key} must be true or false.")
+        return raw in ("true", "yes", "1")
+
+    require_email, require_phone = flag("require_email", "Require_Email"), flag("require_phone", "Require_Phone_WhatsApp")
+    if require_email and "Email" not in fields:
+        raise ConfigError("Require_Email needs Email in Fields.")
+    if require_phone and "Phone_WhatsApp" not in fields:
+        raise ConfigError("Require_Phone_WhatsApp needs Phone_WhatsApp in Fields.")
+
     plan = Plan(path, project, output_path(cfg, project, args), countries, cities, categories,
-                sources, skipped, fields, max_results)
+                sources, skipped, fields, max_results, require_email, require_phone)
     if max_results > GOOGLE_CAP:
         plan.notes.append(f"Google Maps returns about {GOOGLE_CAP} results per search at most.")
     if skipped:
@@ -225,7 +242,7 @@ def build_plan(args, prompt=None):
     for country, city, coords in expand_places(countries, cities, args, plan.notes):
         for cat in categories:
             for src in sources:
-                q = Query(country, city, cat, src, max_results, coords)
+                q = Query(country, city, cat, src, PER_QUERY_CAP, coords)
                 if len(q.text) > 500:
                     raise ConfigError("A query is longer than 500 characters.")
                 plan.queries.append(q)
@@ -270,7 +287,7 @@ def is_wild(values):
 
 def country_cities(iso, limit):
     if iso in COUNTRY_PRESET:
-        names = COUNTRY_PRESET[iso][:limit]
+        names = COUNTRY_PRESET[iso]
         return [(n, (lookup_city(n, iso) or (None, None, None))[2]) for n in names]
     out = []
     try:
@@ -574,7 +591,7 @@ def scrape_batch(scraper, batch, args):
 
 
 def select_rows(scraper, rows, batch):
-    """[(raw, query)]: at most Max_Results per query, inside the searched country."""
+    """[(raw, query)]: at most PER_QUERY_CAP per query, inside the searched country."""
     by_text = {q.text: q for q in batch}
     taken, out = {}, []
     for r in scraper.dedupe(rows):
@@ -609,8 +626,21 @@ def enrich(scraper, pairs, book, fields):
         scraper.enrich_sites(todo, scraper._find_socials, scraper.SOCIAL_FIELDS, "socials", deep=True)
 
 
+def qualifies(lead, plan):
+    if plan.require_phone and not lead.get("Phone_WhatsApp"):
+        return False
+    if plan.require_email and not lead.get("Email"):
+        return False
+    return True
+
+
+def qualified_count(rows, plan):
+    return sum(1 for lead in rows if qualifies(lead, plan))
+
+
 def run(plan, args):
-    book = LeadBook(load_existing(plan.output))
+    existing = [lead for lead in load_existing(plan.output) if qualifies(lead, plan)][:plan.max_results]
+    book = LeadBook(existing)
     before = len(book.rows)
     scraper = load_scraper()
     ensure_engine(scraper)
@@ -619,6 +649,12 @@ def run(plan, args):
               "by Google; --proxy helps.")
     groups = batches(plan.queries)
     target, incomplete, streak, code = plan.output, 0, 0, 0
+    if before >= plan.max_results:
+        saved = save(target, book.rows)
+        print(f"Reached {plan.max_results} leads with email and phone.")
+        print(f"\nExisting rows: {before} | added: 0 | duplicates skipped: 0 | qualified: {before}/{plan.max_results} | total: {before}")
+        print(f"Output: {saved}")
+        return 0
     try:
         for i, batch in enumerate(groups, 1):
             print(f"\n[{i}/{len(groups)}] {batch[0].city}, {batch[0].country['name']}: {len(batch)} queries")
@@ -630,8 +666,20 @@ def run(plan, args):
                 enrich(scraper, pairs, book, plan.fields)
             finally:  # keep this batch even if interrupted during enrichment
                 if pairs:
-                    fresh = LeadBook(load_existing(target))  # pick up rows another run saved meanwhile
-                    fresh.merge(to_lead(r, q, plan.fields) for r, q in pairs)
+                    fresh = LeadBook([lead for lead in load_existing(target) if qualifies(lead, plan)][:plan.max_results])
+                    room = max(0, plan.max_results - qualified_count(fresh.rows, plan))
+                    ready, added_now = [], 0
+                    for r, q in pairs:
+                        lead = to_lead(r, q, plan.fields)
+                        if not qualifies(lead, plan):
+                            continue
+                        if fresh.find(lead) is not None:
+                            ready.append(lead)
+                            continue
+                        if added_now < room:
+                            ready.append(lead)
+                            added_now += 1
+                    fresh.merge(ready)
                     changed = bool(fresh.added or fresh.duplicates)
                     fresh.added += book.added
                     fresh.duplicates += book.duplicates
@@ -642,6 +690,9 @@ def run(plan, args):
                         if saved != target:
                             print(f"{target} is locked (open in Excel?). Saving to {saved} instead.")
                             target, code = saved, 1
+            if qualified_count(book.rows, plan) >= plan.max_results:
+                print(f"Reached {plan.max_results} leads with email and phone.")
+                break
             if blocked:
                 print("Stopped: Google is rate-limiting this IP. Wait before running again.")
                 break
@@ -651,9 +702,12 @@ def run(plan, args):
     except KeyboardInterrupt:
         print("\nInterrupted. Finished results are saved.")
         code = 130
+    have = qualified_count(book.rows, plan)
     print(f"\nExisting rows: {before} | added: {book.added} | duplicates skipped: {book.duplicates}"
           + (f" | no usable key: {book.unkeyed}" if book.unkeyed else "")
-          + f" | total: {len(book.rows)}")
+          + f" | qualified: {have}/{plan.max_results} | total: {len(book.rows)}")
+    if have < plan.max_results:
+        print(f"Stopped with {have} of {plan.max_results}: remaining cities did not yield more leads with email and phone.")
     if os.path.exists(target):
         print(f"Output: {target}")
     else:
@@ -667,7 +721,8 @@ def run(plan, args):
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
 def show_plan(plan, args):
-    existing = len(load_existing(plan.output))
+    loaded = load_existing(plan.output)
+    existing = min(plan.max_results, qualified_count(loaded, plan))
     print("DRY RUN - nothing will be scraped or written\n")
     print("Config")
     for k, v in [("Input", plan.input_path), ("Project_Name", plan.project or "-"),
@@ -675,11 +730,13 @@ def show_plan(plan, args):
                  ("Country", ", ".join(plan.countries)), ("Cities", ", ".join(plan.cities)),
                  ("Categories", ", ".join(plan.categories)), ("Sources", ", ".join(plan.sources)),
                  ("Fields", ", ".join(plan.fields)),
-                 ("Max_Results", f"{plan.max_results} per query (depth {depth_for(plan.max_results)})")]:
+                 ("Require_Email", str(plan.require_email).lower()),
+                 ("Require_Phone_WhatsApp", str(plan.require_phone).lower()),
+                 ("Max_Results", f"{plan.max_results} total with email and phone")]:
         print(f"  {k:<13} {v}")
     for n in plan.notes:
         print(f"  ! {n}")
-    print(f"\nQueries ({len(plan.queries)}, up to {len(plan.queries) * plan.max_results} results)")
+    print(f"\nQueries ({len(plan.queries)}; run stops at {plan.max_results} qualified leads)")
     for i, q in enumerate(plan.queries, 1):
         print(f"  {i:>3}. [{q.source}] {q.text}")
     if len(plan.queries) > args.max_queries:
@@ -708,7 +765,7 @@ def parser():
     ap.add_argument("--category", action="append", help="override categories (repeatable or comma-separated)")
     ap.add_argument("--country", action="append", help="override countries, or GLOBAL")
     ap.add_argument("--city", action="append", help="override cities, or ALL")
-    ap.add_argument("--max-results", type=bounded(1, MAX_RESULTS_LIMIT), help="results per query")
+    ap.add_argument("--max-results", type=bounded(1, MAX_RESULTS_LIMIT), help="total qualified leads for the run")
     ap.add_argument("--project-name", help="override Project_Name")
     ap.add_argument("--output", "-o", help="explicit .xlsx path instead of output/{Project_Name}_leads.xlsx")
     ap.add_argument("--prompt", action="store_true", help="ask for RUNTIME_OVERRIDE values not given as flags")

@@ -50,17 +50,18 @@ class Phones(unittest.TestCase):
 class Planning(unittest.TestCase):
     def test_ghana(self):
         p = plan("--input", GHANA)
-        self.assertEqual(len(p.queries), 70)
-        self.assertEqual(p.queries[0].text, "Provision Stores in Accra Ghana")
+        self.assertEqual(len(p.queries), 10)
+        self.assertEqual(p.queries[0].text, "Small Businesses in Accra Ghana")
         self.assertEqual(p.output, w.default_output("sikkabook_ghana"))
         self.assertEqual(p.skipped_sources, ["Go Africa Online", "BusinessGhana"])
+        self.assertTrue(p.require_email and p.require_phone)
         self.assertTrue(all(q.coords for q in p.queries))
 
     def test_overrides(self):
         p = plan("--input", GHANA, "--category", "Cafes", "--country", "ke", "--city", "Nairobi",
                  "--max-results", "7", "--project-name", "other")
         self.assertEqual([q.text for q in p.queries], ["Cafes in Nairobi Kenya"])
-        self.assertEqual(p.queries[0].max_results, 7)
+        self.assertEqual(p.max_results, 7)
         self.assertEqual(p.output, w.default_output("other"))
 
     def test_global(self):
@@ -112,13 +113,20 @@ class Leads(unittest.TestCase):
 class EndToEnd(unittest.TestCase):
     def test_append_runs(self):
         scraper = w.load_scraper()
-        rows = [{"input_id": "Boutiques in Accra Ghana", "place_id": str(i), "title": f"=Shop & <{i}>",
+        rows = [{"input_id": "Small Businesses in Accra Ghana", "place_id": str(i), "title": f"=Shop & <{i}>",
                  "phone": f"024 000 000{i}", "website": "https://shop.example"} for i in range(5)]
+        rows.append({"input_id": "Small Businesses in Accra Ghana", "place_id": "9", "title": "No Mail",
+                     "phone": "024 000 0009", "website": "https://shop.example"})
 
         def fake_job(body):
             self.assertEqual((body["country"], body["depth"], body["keywords"]),
-                             ("gh", 1, ["Boutiques in Accra Ghana"]))
+                             ("gh", 2, ["Small Businesses in Accra Ghana"]))
             return "job", [dict(r) for r in rows]
+
+        def fake_emails(todo, *a, **k):
+            for r in todo:
+                if r.get("title") != "No Mail":
+                    r["emails"] = "shop@example.com"
 
         def fake_socials(todo, *a, **k):
             for r in todo:
@@ -126,19 +134,20 @@ class EndToEnd(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(w, "load_scraper", return_value=scraper), \
                 mock.patch.object(w, "ensure_engine"), mock.patch.object(scraper, "run_job", fake_job), \
-                mock.patch.object(scraper, "enrich_emails"), mock.patch.object(scraper, "enrich_sites", fake_socials), \
+                mock.patch.object(scraper, "enrich_emails", fake_emails), mock.patch.object(scraper, "enrich_sites", fake_socials), \
                 contextlib.redirect_stdout(io.StringIO()):
             out = os.path.join(tmp, "t.xlsx")
-            argv = ["--input", GHANA, "--city", "Accra", "--category", "Boutiques", "--output", out]
+            argv = ["--input", GHANA, "--city", "Accra", "--output", out]
             self.assertEqual(w.main(argv + ["--dry-run"]), 0)
             self.assertFalse(os.path.exists(out))
             self.assertEqual(w.main(argv + ["--max-results", "2"]), 0)
             first = read_xlsx(out)
             self.assertEqual(first[0], w.COLUMNS)
-            self.assertEqual(first[1], ["Ghana", "Accra", "Boutiques", "=Shop & <0>", "233240000000", "N/A",
-                                        "https://shop.example", "https://instagram.com/shop", "Google Maps",
-                                        "233240000000"])
+            self.assertEqual(first[1], ["Ghana", "Accra", "Small Businesses", "=Shop & <0>", "233240000000",
+                                        "shop@example.com", "https://shop.example",
+                                        "https://instagram.com/shop", "Google Maps", "233240000000"])
             self.assertEqual(len(first), 3)
+            self.assertTrue(all(row[5] != "N/A" and row[4] != "N/A" for row in first[1:]))
             self.assertEqual(w.main(argv + ["--max-results", "4"]), 0)
             second = read_xlsx(out)
             self.assertEqual(second[:3], first)

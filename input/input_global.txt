@@ -4,5 +4,7 @@ Cities: GLOBAL
 Categories: RUNTIME_OVERRIDE
 Sources: Google Maps
 Fields: Business_Name, Phone_WhatsApp, Email, Website, Social_Link
+Require_Email: true
+Require_Phone_WhatsApp: true
 Max_Results: 40
 Output_File: output/sikkabook_global_leads.xlsx
